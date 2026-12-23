@@ -12,7 +12,11 @@
 ;;;      BO 下層第一層筋   號數 左 中 右
 ;;;      BI 下層第二層筋   號數 左 中 右
 ;;;      S  箍筋           號數 左 中 右 (間距 cm)
-;;;      M  腰筋           例 2x2-#4 (2 排 x 2 面), 0 = 無
+;;;      M  腰筋           例 2x3-#4 (2 支 x 3 排), 0 = 無
+;;;    地梁: 下層一 = 內排, 下層二 = 最外排 (只填下層一時為最外排);
+;;;          可填板厚, 腰筋避開板厚: 最下排在板頂上 7.5cm, 其餘往上均佈至上層筋
+;;;    梁端: 勾「左端連續 / 右端連續」時, 該端梁往外延續 (畫到折斷線, 伸展長度採連續端)
+;;;    表格內按 Enter 跳到正下方一格, Tab 往右
 ;;;    支承: 大梁 = 接柱(頂層) / 接柱(非頂層) / 接梁 ; 地梁 = 接柱 / 接梁 ; 小梁 = 接梁
 ;;;    主筋號數: 勾選「整根同步」時, 改任一格, 全部跨、全部層一起改
 ;;;
@@ -20,11 +24,13 @@
 ;;;              上層筋 不連續端   上層筋 連續端          下層筋 不連續端/連續端
 ;;;    大梁      0.3 Ln            0.3 Ln (兩側取大者)    Ln/8 , Ln/5
 ;;;    小梁      Ln/4              0.3 Ln (兩側取大者)    Ln/8 , Ln/5
-;;;    地梁      L/6 (單跨 L/5)    L/4                    L/4  , L/4
+;;;    地梁      與大梁上下相反: 上層加強筋在跨中, 距支承 Ln/8 (不連續端) , Ln/5 (連續端);
+;;;              下層加強筋在支承, 伸入 0.3 Ln (連續端取兩側大者)
 ;;;
 ;;;  ※ 折梁: 以屋脊為中心左右對稱, 第1跨的「左」= 屋脊側, 「右」= 外柱側。
 ;;;          左支承 = 整根最左端支承, 寬度及型式可與右端不同。
-;;;  ※ 平梁 (不勾選折梁): 由左端支承開始往右畫, 兩端為不連續端。
+;;;  ※ 平梁 (不勾選折梁): 由左端支承開始往右畫, 兩端為不連續端 (勾選連續者除外)。
+;;;  ※ 伸展長度以尺寸標註物件標示 (標註型式 ZL_比例, 字高同鋼筋標示)。
 ;;;  ※ 尺寸一律以 cm 輸入; 繪圖單位選 mm 時自動放大 10 倍。
 ;;;
 ;;;  圖層: rc(混凝土) STEEL(鋼筋) labels(標註) 2(引線) text(梁名) 1-I(交接梁)
@@ -39,6 +45,8 @@
 (setq *zl:first* 5.0)   ; 第一支箍筋距支承面
 (setq *zl:round* 5.0)   ; 伸展長度進位單位
 (setq *zl:wpass* 5.0)   ; 腰筋伸過支承中心線長度
+(setq *zl:wslab* 7.5)   ; 地梁有板時, 最下排腰筋距板頂
+(setq *zl:colh*  3.2)   ; 上柱線長度 = 字高倍數 (1/50 時 40cm)
 
 ;; 伸展長度係數 (kgf/cm2, 混凝土設計規範簡化式, 如採用其他版本請改這裡)
 (setq *zl:kd1* 0.15)    ; #6 以下: Ld = 0.15 fy db / sqrt(fc')
@@ -95,13 +103,15 @@
 
 (defun zl:db (n) (caddr (assoc n *zl:bars*)))
 
-;; "3x2-#4" -> (排數 號數) ; "6-#4" 視為兩面共 6 支 = 3 排 ; 無效傳回 nil
+;; "2x3-#4" (2 支 x 3 排) -> (排數 號數) ; "6-#4" 視為兩面共 6 支 = 3 排 ; 無效傳回 nil
 (defun zl:waistp (s / p q n sz)
   (setq s (strcase (zl:trim s)) p (vl-string-search "-" s))
   (if (and p (setq sz (zl:size (substr s (+ p 2)))))
     (progn
-      (setq q (vl-string-search "X" s)
-            n (if (and q (< q p)) (atoi s) (zl:ceil (/ (atoi s) 2.0))))
+      (setq q (vl-string-search "X" s))
+      (if (and q (< q p))
+        (setq n (if (> (atoi s) 0) (atoi (substr s (+ q 2))) 0))
+        (setq n (zl:ceil (/ (atoi s) 2.0))))
       (if (> n 0) (list n sz)))))
 
 ;;; ---------- 伸展長度 (cm) ; fc fy ldn 為目前設定 ----------
@@ -259,24 +269,33 @@
   (setq hh (zl:sv s "h"))
   (cond ((= typ 0) c) ((= typ 2) (+ c g)) ((= typ 1) (- hh c)) (T (- hh c g))))
 
+;; 腰筋排距 (第 r 排深度 = c + r * 排距, r = 1 ~ 排數):
+;;   一般: 上下層筋之間均佈
+;;   地梁有板: 最下排在板頂上 *zl:wslab*, 其餘往上均佈至上層筋 (避開板厚)
+(defun zl:wgp (s / n)
+  (setq n (car (zl:sv s "wst")))
+  (if (and (= bt "F") (> slab 0.0))
+    (/ (- (zl:sv s "h") slab *zl:wslab* c) n)
+    (/ (- (zl:sv s "h") c c) (1+ n))))
+
+;; 是否為整根梁的最外端 (折梁第1跨左側為屋脊, 不算)
+(defun zl:outer (i en) (if (= en "L") (and (= i 0) flat) (= i (1- (length spans)))))
+;; 最外端是否往外延續 (表格「左端連續 / 右端連續」; 折梁左半用左端)
+(defun zl:econt (en) (if (or (= en "L") (= sd -1)) lcon rcon))
 ;; 該端是否為不連續端
-(defun zl:disc (i en)
-  (if (= en "L") (and (= i 0) flat) (= i (1- (length spans)))))
+(defun zl:disc (i en) (and (zl:outer i en) (not (zl:econt en))))
 
 ;; 標準圖規定之分界距離 (沿梁軸, 由支承內面起算)
-(defun zl:raw (i en top / ln la kd fr)
+(defun zl:raw (i en top / ln la kd fr sp)
   (setq ln (zl:sv (nth i spans) "ls") la ln kd (zl:disc i en))
-  (if (and (not kd) (or (= en "R") (> i 0)))
+  (if (and (not kd) (not (zl:outer i en)) (or (= en "R") (> i 0)))
     (setq la (zl:sv (nth (if (= en "L") (1- i) (1+ i)) spans) "ls")))
-  (setq fr (cond ((= bt "F")
-                  (cond ((not top) 0.25)
-                        ((and flat (= (length spans) 1)) 0.2)
-                        (kd (/ 1.0 6.0))
-                        (T 0.25)))
-                 (top (if (and kd (= bt "S")) 0.25 0.3))
+  ;; sp = 支承加強筋所在之面: 大梁/小梁為上層, 地梁與大梁相反為下層
+  (setq sp (if (= bt "F") (not top) top)
+        fr (cond (sp (if (and kd (= bt "S")) 0.25 0.3))
                  (kd 0.125)
                  (T 0.2)))
-  (/ (* fr (if (and top (not kd) (/= bt "F")) (max ln la) ln)) cs))
+  (/ (* fr (if (and sp (not kd)) (max ln la) ln)) cs))
 
 ;; 該面兩層主筋中較大之 Ld
 (defun zl:ldf (i top / m b)
@@ -359,10 +378,12 @@
                  lst (list (cons pa 0.0) (cons p1 0.0)))
            (setq lst (list (cons (list (- lim) (zl:yd (- lim) d)) 0.0)))))))
     (T                                             ; 支承端
-     (setq nb (if (zl:disc i (if st "L" "R")) nil (nth (if st (1- i) (1+ i)) spans))
+     (setq nb (if (not (zl:outer i (if st "L" "R"))) (nth (if st (1- i) (1+ i)) spans))
            xf (zl:sv s (if st "xs" "xe"))
            w  (cond ((not st) (zl:sv s "cw")) (nb (zl:sv nb "cw")) (T w0)))
      (cond
+       ((and (null nb) (zl:econt (if st "L" "R")))        ; 最外端往外延續: 直通到折斷線
+        (setq x (+ xf (* sg (+ w xt)))))
        ((and nb (<= d (+ (- (zl:sv nb "h") c) 1e-6)))     ; 中間支承: 伸入鄰跨 Ld
         (setq x (max (* cs (zl:up (zl:ld n top))) (- w c))
               x (min x (+ w (* 0.95 (zl:sv nb "ls"))))
@@ -451,11 +472,14 @@
                     (equal (zl:sv (nth (1+ j) spans) "h") hh 1e-6))
           (setq j (1+ j)))
         ;; 兩端伸過支承中心線即截斷, 不彎折
-        (setq e  (nth j spans) gp (/ (- hh (* 2.0 c)) (1+ (car (zl:sv s "wst")))) r 1
+        (setq e  (nth j spans) gp (zl:wgp s) r 1
               x1 (cond ((> i 0) (- (/ (+ (zl:sv (nth (1- i) spans) "xe") (zl:sv s "xs")) 2.0) *zl:wpass*))
-                       (flat (max c (- (/ w0 2.0) *zl:wpass*)))
-                       (T 0.0))
-              x2 (min (- (zl:sv e "xo") c) (+ (/ (+ (zl:sv e "xe") (zl:sv e "xo")) 2.0) *zl:wpass*)))
+                       ((not flat) 0.0)
+                       (lcon (- xt))
+                       (T (max c (- (/ w0 2.0) *zl:wpass*))))
+              x2 (if (and (= j (1- n0)) (zl:econt "R"))
+                   (+ (zl:sv e "xo") xt)
+                   (min (- (zl:sv e "xo") c) (+ (/ (+ (zl:sv e "xe") (zl:sv e "xo")) 2.0) *zl:wpass*))))
         (repeat (car (zl:sv s "wst"))
           (setq d (+ c (* r gp)))
           (zl:bar (list (cons (list x1 (zl:yd x1 d)) 0.0) (cons (list x2 (zl:yd x2 d)) 0.0)))
@@ -513,17 +537,42 @@
     (zl:lbl it pos (if top -1 1) hh
             (if (= (length it) 2) (list (* 2.4 hl) (* 1.0 hl)) (list (* 1.4 hl))))))
 
-;; 尺寸線: 主筋(深度 d) 上 x1~x2, 標於深度 dd
-(defun zl:dimln (x1 x2 d dd str / p1 p2 u)
-  (setq p1 (zl:Q x1 d dd) p2 (zl:Q x2 d dd) u (zl:scl updir (* 0.4 hl k)))
+;; 尺寸標註型式: 依比例及單位各一個, 字高同鋼筋標示, 數字以 cm 顯示
+(defun zl:dimsty (/ nm h)
+  (setq nm (strcat "ZL_" (zl:n2s sc) (if (= k 10.0) "MM" "")) h (* hl k))
+  (if (not (tblsearch "DIMSTYLE" nm))
+    (entmake (list '(0 . "DIMSTYLE") '(100 . "AcDbSymbolTableRecord") '(100 . "AcDbDimStyleTableRecord")
+                   (cons 2 nm) '(70 . 0) '(3 . "") '(40 . 1.0)
+                   (cons 41 (* 0.16 sc k)) '(42 . 0.0) (cons 43 (* 1.5 h)) (cons 44 (* 0.2 h)) '(46 . 0.0)
+                   (cons 140 h) (cons 147 (* 0.15 h)) (cons 144 (/ 1.0 k))
+                   '(73 . 0) '(74 . 0) '(75 . 0) '(76 . 0) '(77 . 1) '(78 . 8)
+                   '(172 . 1) '(174 . 1) '(176 . 256) '(177 . 256) '(178 . 2)
+                   '(271 . 1) '(277 . 2) '(278 . 46) '(279 . 0) '(280 . 0) '(289 . 3)
+                   (cons 340 (tblobjname "STYLE" "romans")))))
+  (if (tblsearch "DIMSTYLE" nm) nm))
+
+;; 尺寸線: 主筋(深度 d) 上 x1~x2, 標於深度 dd (整體標註物件; 延伸線只畫靠近尺寸線的一段)
+(defun zl:dimln (x1 x2 d dd str / p1 p2 u off)
+  (setq p1 (zl:Q x1 d dd) p2 (zl:Q x2 d dd) u (zl:scl updir (* 0.4 hl k))
+        off (if (< dd d) (* 0.7 hl) (* -0.7 hl)))
   (zl:low (- (min (cadr p1) (cadr p2)) (* 0.5 hl)))
-  (setq p1 (zl:W p1) p2 (zl:W p2))
+  (if (and dsty
+           (entmake (list '(0 . "DIMENSION") '(100 . "AcDbEntity") '(8 . "labels") '(100 . "AcDbDimension")
+                          (cons 10 (zl:W p2)) (cons 11 (zl:scl (zl:add (zl:W p1) (zl:W p2)) 0.5))
+                          '(70 . 33) '(1 . "") (cons 3 dsty)
+                          '(100 . "AcDbAlignedDimension")
+                          (cons 13 (zl:W (zl:Q x1 d (+ dd off)))) (cons 14 (zl:W (zl:Q x2 d (+ dd off)))))))
+    nil
+    (zl:dimold (zl:W p1) (zl:W p2) u str)))
+
+;; 標註型式建立失敗時, 以線、箭頭、文字畫
+(defun zl:dimold (p1 p2 u str)
   (zl:line p1 p2 "labels" 256)
   (foreach p (list p1 p2) (zl:line (zl:add p u) (zl:sub p u) "labels" 256))
   (zl:arrow p1 (zl:sub p1 p2) (* 0.16 sc k) (* 0.06 sc k) "labels" 4)
   (zl:arrow p2 (zl:sub p2 p1) (* 0.16 sc k) (* 0.06 sc k) "labels" 4)
   (zl:txt (zl:add (zl:scl (zl:add p1 p2) 0.5) (zl:scl updir (* 0.3 hl k)))
-          (* 0.8 hl k) rot str "labels" 2 "romans" "C"))
+          (* hl k) rot str "labels" 2 "romans" "C"))
 
 ;; 尺寸列深度 (row = 0,1,2): 移到支承線 (含折斷線) 之外, 平梁各跨同一列
 (defun zl:drow (i top row / s dd y)
@@ -596,7 +645,7 @@
       (if (and (> hh 90.0) (null (zl:sv s "wst")))
         (zl:warn (strcat "第" (itoa (1+ idx)) "跨 梁深大於 90cm 須加腰筋")))
       (if (and (> hh 90.0) (zl:sv s "wst")
-               (> (/ (- hh (* 2.0 c)) (1+ (car (zl:sv s "wst")))) (min 30.0 (/ eff 6.0))))
+               (> (zl:wgp s) (min 30.0 (/ eff 6.0))))
         (zl:warn (strcat "第" (itoa (1+ idx)) "跨 腰筋間距大於 d/6 或 30cm")))))
   (if (> te ts)
     (progn
@@ -615,10 +664,9 @@
       ;; 箍筋尺寸線 (有腰筋時, 線及文字置於中央兩排腰筋之間)
       (setq dln (/ hh 2.0) tg 0.4)
       (if (zl:sv s "wst")
-        (setq wd  (/ (- hh (* 2.0 c)) (1+ (car (zl:sv s "wst"))))
-              dln (- (+ dln (* wd (if (= (rem (car (zl:sv s "wst")) 2) 1) 1.0 0.5)))
-                     (max 1.5 (/ (- wd (* 1.4 hl)) 2.0)))
+        (setq wd  (zl:wgp s)
               gap (max 1.5 (/ (- wd (* 1.4 hl)) 2.0))
+              dln (- (+ c (* wd (/ (+ (car (zl:sv s "wst")) 3) 2))) gap)    ; 中央兩排之下排上方
               tg  (if (< wd (* 1.6 hl)) 0.12 0.4)))
       (setq obs (list (list (- ts (* 0.3 hl)) (+ ts (* 0.3 hl)))))
       (foreach ta (cons ts (mapcar 'cadr segs))
@@ -651,7 +699,7 @@
   ;; 腰筋引線: 每排一個箭頭, 只標一次; 避開箍筋文字、箍筋線及下層筋標示
   (if (zl:sv s "wst")
     (progn
-      (setq nl (car (zl:sv s "wst")) wd (/ (- hh (* 2.0 c)) (1+ nl)) nr 0 it nil
+      (setq nl (car (zl:sv s "wst")) wd (zl:wgp s) nr 0 it nil
             ta (+ tsm (* 0.3 (- tf tsm)))
             ln (* hl (+ 1.1 (* 0.75 (strlen (zl:sv s "m")))))          ; 引線右側文字長
             lo (+ tsm (if (= sd 1) (* 0.5 hl) ln))
@@ -672,9 +720,9 @@
 ;;; ty: "T" 接柱-頂層 (柱只往下)  "N" 接柱-非頂層 (柱上下都有; 地梁只往上)  "B" 接梁
 (defun zl:support (id xa xb ya yb hh ty / y y2 ee)
   (setq y (min ya yb) ee (min eb (* 0.35 (- xb xa))))
-  (if (= ty "N")                                   ; 上柱
+  (if (= ty "N")                                   ; 上柱 (柱線長 = *zl:colh* 倍字高)
     (progn
-      (setq y2 (+ (zl:ytop xa) (max (* 4.5 hl) (min hh (* 9.0 hl)))))
+      (setq y2 (+ (zl:ytop xa) (* *zl:colh* hl)))
       (zl:line (zl:W (list xa (zl:ytop xa))) (zl:W (list xa y2)) "rc" 256)
       (zl:line (zl:W (list xb (zl:ytop xb))) (zl:W (list xb y2)) "rc" 256)
       (zl:brk (zl:W (list xa y2)) (zl:W (list xb y2)))
@@ -693,6 +741,36 @@
       (if (> (- yb y) 1e-6) (zl:line (zl:W (list xb y)) (zl:W (list xb yb)) "rc" 256))))
   (zl:low y)
   (setq sups (cons (list id xa xb y y2) sups)))
+
+;; 梁往外延續的折斷線 (直向, 局部 x 處)
+(defun zl:vbrk (x hh / ya yb ym e)
+  (setq ya (+ (zl:ytop x) eb) yb (- (zl:yd x hh) eb) ym (/ (+ (zl:ytop x) (zl:yd x hh)) 2.0) e (* 0.67 eb))
+  (zl:low yb)
+  (zl:pl (mapcar '(lambda (p) (cons (zl:W p) 0.0))
+                 (list (list x yb) (list x (- ym e)) (list (- x (* 0.4 eb)) (- ym e))
+                       (list (+ x (* 0.4 eb)) (+ ym e)) (list x (+ ym e)) (list x ya)))
+         "rc" 256 nil nil))
+
+;; 最外端往外延續: 梁頂、梁底由柱外面 x0 畫到折斷線 x1, 柱外第一支箍筋距柱面 *zl:first*
+(defun zl:contend (x0 x1 hh / ta)
+  (zl:line (zl:W (list x0 (zl:ytop x0))) (zl:W (list x1 (zl:ytop x1))) "rc" 256)
+  (zl:line (zl:W (list x0 (zl:yd x0 hh))) (zl:W (list x1 (zl:yd x1 hh))) "rc" 256)
+  (zl:vbrk x1 hh)
+  (setq ta (/ (+ x0 (if (> x1 x0) *zl:first* (- *zl:first*))) cs))
+  (zl:line (zl:W (zl:P ta (- c *zl:stirext*) hh)) (zl:W (zl:P ta (+ (- hh c) *zl:stirext*) hh)) "STEEL" 256))
+
+;; 地梁板頂線 (虛線, 各跨依其梁深, 連續通過支承)
+(defun zl:slabline (/ lt pat lts x0 d)
+  (setq lt (zl:ltype "DASHED") x0 0.0)
+  (if (and (/= lt "Continuous") (setq pat (cdr (assoc 40 (tblsearch "LTYPE" lt)))) (> pat 0.0))
+    (setq lts (/ (* 0.3 sc k) (* pat (getvar "LTSCALE"))))
+    (setq lts 1.0))
+  (foreach s spans
+    (setq d (- (zl:sv s "h") slab))
+    (zl:pl (list (cons (zl:W (list x0 (zl:yd x0 d))) 0.0)
+                 (cons (zl:W (list (zl:sv s "xo") (zl:yd (zl:sv s "xo") d))) 0.0))
+           "rc" 256 nil (list (cons 6 lt) (cons 48 lts)))
+    (setq x0 (zl:sv s "xo"))))
 
 ;; 梁頂線: 有上柱處斷開 (柱內不畫梁線)
 (defun zl:topline (/ x)
@@ -723,8 +801,8 @@
 (setq *zl:flds* (append '("nm" "bw" "h" "ls" "cw" "ct") *zl:rebar*))
 
 ;; 上次輸入 (同一次開啟 AutoCAD 期間有效)
-(if (not (assoc "fold" *zl:gen*))
-  (setq *zl:gen* '(("bt" . "B") ("fold" . "1") ("ang" . "21") ("w0" . "50") ("w0t" . "T") ("rbm" . "b1") ("rbw" . "30")
+(if (not (assoc "rcon" *zl:gen*))
+  (setq *zl:gen* '(("bt" . "B") ("fold" . "1") ("slab" . "0") ("lcon" . "0") ("rcon" . "0") ("ang" . "21") ("w0" . "50") ("w0t" . "T") ("rbm" . "b1") ("rbw" . "30")
                    ("sc" . "50") ("unit" . "Cm") ("fc" . "280") ("fy" . "4200") ("ldn" . "0")
                    ("dim" . "1") ("syn" . "1"))))
 (if (not (assoc "ct" (car *zl:spn*)))
@@ -788,7 +866,8 @@
       (write-line x f))
     (foreach r (append *zl:order* '("st"))
       (write-line ": row {" f)
-      (write-line (zl:tx (cdr (assoc r *zl:rows*)) 12) f)
+      (write-line (strcat ": text { key = \"" p r "_lb\"; label = \"" (cdr (assoc r *zl:rows*))
+                          "\"; width = 12; fixed_width = true; }") f)
       (write-line (zl:pp (strcat p r "s") 5) f)
       (foreach x '("l" "m" "r") (write-line (zl:eb (strcat p r x) 4) f))
       (write-line "}" f))
@@ -796,13 +875,15 @@
       (write-line x f))
     (setq i (1+ i)))
   (foreach x (list "}"
-                   ": text { label = \"主筋填根數 (0 = 無); 箍筋填間距 cm; 腰筋例 2x2-#4 = 2排x2面 (0 = 無); 折梁: 第1跨左支承 = 整根最左端, 左半其餘同右半\"; }"
+                   ": text { label = \"主筋填根數 (0 = 無); 箍筋填間距 cm; 腰筋例 2x3-#4 = 2支x3排 (0 = 無); Enter = 跳到下一列\"; }"
+                   ": text { label = \"折梁: 第1跨左支承 = 整根最左端, 左半其餘同右半; 地梁: 下層一 = 內排, 下層二 = 最外排 (只填下層一時為最外排)\"; }"
                    ": row {"
-                   ": boxed_column { label = \"折梁\";"
+                   ": boxed_column { label = \"折梁 / 地梁\";"
                    ": toggle { key = \"fold\"; label = \"折梁 (不勾 = 平梁)\"; }"
                    (zl:lb "ang" "折梁角度 (度)" 7)
                    (zl:lb "rbm" "屋脊交接梁編號 (0=不畫)" 7)
-                   (zl:lb "rbw" "屋脊交接梁寬" 7) "}"
+                   (zl:lb "rbw" "屋脊交接梁寬" 7)
+                   (zl:lb "slab" "地梁板厚 (cm, 0=無板)" 7) "}"
                    ": boxed_column { label = \"伸展長度\";"
                    (zl:lb "fc" "fc' (kgf/cm2)" 7)
                    (zl:lb "fy" "fy (kgf/cm2)" 7)
@@ -810,6 +891,10 @@
                    ": boxed_column { label = \"標註\";"
                    ": toggle { key = \"dim\"; label = \"標註伸展長度\"; }"
                    ": button { key = \"tbl\"; label = \"查看長度表...\"; } }"
+                   ": boxed_column { label = \"梁端\";"
+                   ": toggle { key = \"lcon\"; label = \"左端連續 (梁往左延續)\"; }"
+                   ": toggle { key = \"rcon\"; label = \"右端連續 (梁往右延續)\"; }"
+                   "spacer; }"
                    ": boxed_column { label = \"出圖\";"
                    (zl:lb "sc" "比例 1/" 7)
                    ": popup_list { key = \"unit\"; label = \"繪圖單位\"; edit_width = 6; }"
@@ -847,7 +932,7 @@
                   (T v))))
 
 (defun zl:pull (/ i j)
-  (foreach x '("fold" "ang" "rbm" "rbw" "fc" "fy" "ldn" "dim" "syn" "sc" "bt")
+  (foreach x '("fold" "ang" "rbm" "rbw" "slab" "lcon" "rcon" "fc" "fy" "ldn" "dim" "syn" "sc" "bt")
     (setq gen (zl:put x (get_tile x) gen)))
   (setq gen (zl:put "unit" (if (= (get_tile "unit") "1") "Mm" "Cm") gen) i 0 j -1)
   (if (= pg 0)
@@ -898,7 +983,32 @@
 (defun zl:modes ()
   (setq ridge (and (/= (get_tile "bt") "F") (= (get_tile "fold") "1")))
   (mode_tile "fold" (if (= (get_tile "bt") "F") 1 0))
-  (foreach x '("ang" "rbm" "rbw") (mode_tile x (if ridge 0 1))))
+  (foreach x '("ang" "rbm" "rbw") (mode_tile x (if ridge 0 1)))
+  (mode_tile "slab" (if (= (get_tile "bt") "F") 0 1)))
+
+;; 下層兩列的名稱: 地梁下層一為內排 (BI), 下層二為最外排 (BO)
+(defun zl:blabels (/ i)
+  (setq i 0)
+  (repeat *zl:npg*
+    (set_tile (strcat "c" (itoa i) "_b1_lb") (if (= lbt "F") "BI 下層一" "BO 下層一"))
+    (set_tile (strcat "c" (itoa i) "_b2_lb") (if (= lbt "F") "BO 下層二" "BI 下層二"))
+    (setq i (1+ i))))
+
+;; 輸入格按 Enter: 跳到正下方一格 (Tab 仍為往右)
+(setq *zl:down* '(("nm" . "bw") ("bw" . "ls") ("h" . "ls") ("ls" . "lw") ("lw" . "cw") ("cw" . "t1l")
+                  ("t1l" . "t2l") ("t1m" . "t2m") ("t1r" . "t2r") ("t2l" . "b1l") ("t2m" . "b1m") ("t2r" . "b1r")
+                  ("b1l" . "b2l") ("b1m" . "b2m") ("b1r" . "b2r") ("b2l" . "stl") ("b2m" . "stm") ("b2r" . "str")
+                  ("stl" . "m") ("stm" . "m") ("str" . "m") ("m" . "nm")))
+(defun zl:ebact (key reason / i f nx)
+  (setq i (atoi (substr key 2 1)) f (substr key 4))
+  (if (= f "cw") (zl:setsup))
+  (if (= reason 1)
+    (progn
+      (setq nx (cdr (assoc f *zl:down*)))
+      (if (and (= nx "lw") (> (+ pg i) 0)) (setq nx "cw"))
+      (if (= f "m") (setq i (1+ i)))
+      (if (and nx (< i *zl:npg*) (nth (+ pg i) sps))
+        (mode_tile (strcat "c" (itoa i) "_" nx) 2)))))
 
 ;; 梁種類改變: 先存目前選擇, 再換支承選單
 (defun zl:setbt (/ i n)
@@ -909,6 +1019,7 @@
     (zl:fill (strcat "c" (itoa i) "_ct") n)
     (setq i (1+ i)))
   (zl:modes)
+  (zl:blabels)
   (zl:push))
 
 (defun zl:setfold () (zl:pull) (zl:modes))
@@ -953,8 +1064,8 @@
       (alert s))
     (set_tile "error" "fc' / fy / 倍數 請填數字")))
 
-;; 檢查全部欄位, 轉成數值. 成功傳回資料; 失敗設定 err = (訊息 欄位 跨索引)
-(defun zl:parse (gen sps / out sout flat i s v b nm nums bad rng gv)
+;; 檢查全部欄位, 轉成數值. 全對傳回資料; 有錯設定 err = (訊息 欄位 跨索引)
+(defun zl:parse (gen sps / out sout flat i s v b nm nums bad rng gv slab b1)
   (setq err nil)
   (defun bad (msg key idx) (if (null err) (setq err (list msg key idx))) 0.0)
   (defun rng (str lo hi nm key idx / v)
@@ -967,7 +1078,9 @@
                   (cons "ang" (if (or (= (gv "bt") "F") (/= (gv "fold") "1"))
                                 0.0
                                 (rng (gv "ang") 1.0 70.0 "折梁角度 (平梁請取消勾選折梁)" "ang" nil)))))
-  (setq flat (< (cdr (assoc "ang" out)) 0.01))
+  (setq flat (< (cdr (assoc "ang" out)) 0.01)
+        slab (if (= (gv "bt") "F") (rng (gv "slab") 0.0 500.0 "地梁板厚" "slab" nil) 0.0)
+        out  (append (list (cons "slab" slab) (cons "lcon" (= (gv "lcon") "1")) (cons "rcon" (= (gv "rcon") "1"))) out))
   (setq out (cons (cons "w0" (rng (gv "w0") 10.0 1000.0 "第1跨 左支承寬" "lw" 0)) out))
   (foreach x (append
                (if (not (or flat (zl:none (gv "rbm")))) '(("rbw" 5.0 500.0 "屋脊交接梁寬")))
@@ -983,6 +1096,8 @@
                   (cons "h"  (rng (cdr (assoc "h" p)) 20.0 500.0 (strcat nm "梁深 h") "h" i))
                   (cons "ls" (rng (cdr (assoc "ls" p)) 30.0 100000.0 (strcat nm "淨跨") "ls" i))
                   (cons "cw" (rng (cdr (assoc "cw" p)) 10.0 1000.0 (strcat nm "右支承寬") "cw" i))))
+    (if (and (> slab 0.0) (<= (cdr (assoc "h" s)) (+ slab *zl:wslab* (* 2.0 *zl:cover*))))
+      (bad (strcat nm "梁深 h 須大於 板厚 + " (zl:n2s (+ *zl:wslab* (* 2.0 *zl:cover*)))) "h" i))
     (foreach r '("t1" "t2" "b1" "b2")
       (setq nums nil)
       (foreach x '("l" "m" "r")
@@ -999,7 +1114,10 @@
     (if (not (zl:none v))
       (if (setq b (zl:waistp v))
         (setq s (append s (list (cons "m" v) (cons "wst" b))))
-        (bad (strcat nm "腰筋格式例 2x2-#4, 0 = 無") "m" i)))
+        (bad (strcat nm "腰筋格式例 2x3-#4 (2支x3排), 0 = 無") "m" i)))
+    ;; 地梁: 下層一為內排, 下層二為最外排 (下層二全為 0 時, 下層一即最外排)
+    (if (and (= (gv "bt") "F") (zl:has (cdr (assoc "b2" s))))
+      (setq b1 (cdr (assoc "b1" s)) s (zl:put "b1" (cdr (assoc "b2" s)) (zl:put "b2" b1 s))))
     (setq sout (append sout (list s)) i (1+ i)))
   (if (null err) (cons (cons "spans" sout) out)))
 
@@ -1033,8 +1151,11 @@
           (zl:fill (strcat p x) *zl:msz*)
           (action_tile (strcat p x) "(zl:setsize $value)"))
         (zl:fill (strcat p "sts") *zl:ssz*)
-        (foreach x '("cw" "ct") (action_tile (strcat p x) "(zl:setsup)")))
-      (foreach x '("fold" "ang" "rbm" "rbw" "fc" "fy" "ldn" "dim" "syn" "sc" "bt")
+        (action_tile (strcat p "ct") "(zl:setsup)")
+        (foreach x (append '("nm" "bw" "h" "ls" "lw" "cw" "m")
+                           (vl-remove-if-not '(lambda (k) (wcmatch k "t#[lmr],b#[lmr],st[lmr]")) *zl:rebar*))
+          (action_tile (strcat p x) "(zl:ebact $key $reason)")))
+      (foreach x '("fold" "ang" "rbm" "rbw" "slab" "lcon" "rcon" "fc" "fy" "ldn" "dim" "syn" "sc" "bt")
         (set_tile x (cdr (assoc x gen))))
       (set_tile "unit" (if (= (cdr (assoc "unit" gen)) "Mm") "1" "0"))
       (zl:setbt)
@@ -1057,13 +1178,14 @@
 ;;; =====================================================================
 ;;; 繪圖. dat = zl:parse 傳回的資料, base = 插入點. 傳回提醒訊息清單
 ;;; =====================================================================
-(defun zl:draw (dat base / bt ang flat w0 w0t rbm rbw sc k fc fy ldn spans warns
+(defun zl:draw (dat base / bt ang flat w0 w0t rbm rbw sc k fc fy ldn spans warns slab lcon rcon xt dsty
                            th sn cs tn c g rb hl ht hs eb s0 h0 x lst xs xe xo i nx hh
                            lowy ttl stirn sups exts sd rot rdir updir yt yc lt lts pat pt tb wd ytt msg)
   (setq bt (zl:sv dat "bt") ang (zl:sv dat "ang") flat (< ang 0.01) w0 (zl:sv dat "w0") w0t (zl:sv dat "w0t")
         rbm (zl:sv dat "rbm") rbw (zl:sv dat "rbw") sc (zl:sv dat "sc")
         k (if (= (zl:sv dat "unit") "Mm") 10.0 1.0)
-        fc (zl:sv dat "fc") fy (zl:sv dat "fy") ldn (zl:sv dat "ldn") spans (zl:sv dat "spans"))
+        fc (zl:sv dat "fc") fy (zl:sv dat "fy") ldn (zl:sv dat "ldn") spans (zl:sv dat "spans")
+        slab (zl:sv dat "slab") lcon (zl:sv dat "lcon") rcon (zl:sv dat "rcon"))
 
   ;; ---------- 準備 ----------
   (zl:layer "rc" 15 "Continuous")
@@ -1081,7 +1203,9 @@
         hl (* 0.25 sc)          ; 標註字高 (cm)
         ht (* 0.45 sc)          ; 梁名字高
         hs (* 0.16 sc)          ; 交接梁字高
-        eb (* 0.18 sc))         ; 折斷線大小
+        eb (* 0.18 sc)          ; 折斷線大小
+        xt (* 1.5 hl)           ; 梁往外延續時, 柱外畫到折斷線的長度
+        dsty (zl:dimsty))       ; 尺寸標註型式
 
   ;; 各跨位置: xs=梁起點(屋脊或前一柱外面) xe=柱內面 xo=柱外面
   (setq x (if flat w0 0.0) lst nil)
@@ -1106,15 +1230,21 @@
                           (list (zl:put "cw" w0 (zl:put "ct" w0t (zl:put "xo" (+ (zl:sv s "xe") w0) s)))))))
     (zl:topline)
     ;; 平梁左端支承
-    (if flat (zl:support -1 0.0 w0 (zl:ytop 0.0) (zl:yd w0 h0) h0 w0t))
+    (if flat (zl:support -1 0.0 w0 (if lcon (zl:yd 0.0 h0) (zl:ytop 0.0)) (zl:yd w0 h0) h0 w0t))
     ;; 各跨梁底及其外端支承
     (setq i 0)
     (foreach s spans
       (setq hh (zl:sv s "h") xs (zl:sv s "xs") xe (zl:sv s "xe") xo (zl:sv s "xo")
             nx (nth (1+ i) spans))
       (zl:line (zl:W (list xs (zl:yd xs hh))) (zl:W (list xe (zl:yd xe hh))) "rc" 256)
-      (zl:support i xe xo (zl:yd xe hh) (if nx (zl:yd xo (zl:sv nx "h")) (zl:ytop xo)) hh (zl:sv s "ct"))
+      (zl:support i xe xo (zl:yd xe hh)
+                  (cond (nx (zl:yd xo (zl:sv nx "h"))) ((zl:econt "R") (zl:yd xo hh)) (T (zl:ytop xo)))
+                  hh (zl:sv s "ct"))
       (setq i (1+ i)))
+    ;; 最外端往外延續
+    (if (zl:econt "R") (zl:contend xo (+ xo xt) hh))
+    (if (and flat lcon) (zl:contend 0.0 (- xt) h0))
+    (if (and (= bt "F") (> slab 0.0)) (zl:slabline))
     ;; 主筋、腰筋
     (foreach typ '(0 1 2 3) (zl:bars typ))
     (zl:waist)
@@ -1176,6 +1306,9 @@
   warns)
 
 ;;; =====================================================================
+;; 取得輸入資料 (方向鍵版另有定義)
+(defun zl:getdata () (zl:dialog))
+
 (defun c:ZL (/ *error* undo oce dat base wn)
   (defun *error* (msg)
     (if undo (command-s "_.UNDO" "_E"))
@@ -1184,7 +1317,7 @@
       (princ (strcat "\n錯誤: " msg)))
     (princ))
 
-  (if (setq dat (zl:dialog))
+  (if (setq dat (zl:getdata))
     (progn
       (initget 1)
       (setq base (getpoint (if (< (zl:sv dat "ang") 0.01)
