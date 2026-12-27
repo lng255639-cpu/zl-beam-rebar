@@ -1311,7 +1311,8 @@
 
 (defun c:ZL (/ *error* undo oce dat base wn)
   (defun *error* (msg)
-    (if undo (command-s "_.UNDO" "_E"))
+    ;; command-s 從 AutoCAD 2012 才有, 更舊的版本用 command
+    (if undo (if command-s (command-s "_.UNDO" "_E") (command "_.UNDO" "_E")))
     (if oce (setvar "CMDECHO" oce))
     (if (and msg (not (wcmatch (strcase msg) "*CANCEL*,*EXIT*,*BREAK*,*取消*")))
       (princ (strcat "\n錯誤: " msg)))
